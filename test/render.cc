@@ -51,6 +51,8 @@ struct Options {
   bool clocked;
   int bend_division;
   int bend_length;
+  float density;
+  float size;
 };
 
 static float Lfo(float t, float hz, float phase) {
@@ -98,6 +100,8 @@ int main(int argc, char** argv) {
   o.clocked = false;
   o.bend_division = 2;
   o.bend_length = 0;
+  o.density = -1.0f;
+  o.size = -1.0f;
   if (argc < 2) {
     fprintf(stderr, "usage: render out [options]\n");
     return 1;
@@ -113,6 +117,8 @@ int main(int argc, char** argv) {
     else if (a == "--sonar" && i + 1 < argc) o.sonar = atoi(argv[++i]);
     else if (a == "--division" && i + 1 < argc) o.bend_division = atoi(argv[++i]);
     else if (a == "--length" && i + 1 < argc) o.bend_length = atoi(argv[++i]);
+    else if (a == "--density" && i + 1 < argc) o.density = atof(argv[++i]);
+    else if (a == "--size" && i + 1 < argc) o.size = atof(argv[++i]);
     else if (a == "--pluck") o.pluck = true;
     else if (a == "--clocked") o.clocked = true;
   }
@@ -220,7 +226,7 @@ int main(int argc, char** argv) {
     Parameters p;
     if (listening) {
       p.time.base = 0.35f;
-      p.size.base = 0.55f;
+      p.size.base = o.size >= 0.0f ? o.size : 0.55f;
       p.shape.base = 0.4f;
       p.pitch.base = 0.0f;
       p.time.attenuverter = -0.7f;
@@ -253,7 +259,9 @@ int main(int argc, char** argv) {
 #endif
 
     ModulatedParameter d;
-    d.base = listening ? (o.clocked ? 0.75f : 0.62f) : Lfo(t, 0.037f, 0.4f);
+    d.base = listening
+        ? (o.density >= 0.0f ? o.density : (o.clocked ? 0.75f : 0.62f))
+        : Lfo(t, 0.037f, 0.4f);
     d.cv = 0.0f;
 
     Processor::MixParameters m;

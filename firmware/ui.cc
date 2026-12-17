@@ -158,7 +158,7 @@ void Ui::Poll() {
         // its hidden state neither keeps the pages open nor counts as an
         // edit.
         const float v = p->hidden_parameter();
-        if (!page_knob_moved_[i] || fabsf(v - page_knob_reference_[i]) > 0.004f) {
+        if (!page_knob_moved_[i] || fabsf(v - page_knob_reference_[i]) > 0.008f) {
           page_knob_moved_[i] = true;
           page_knob_reference_[i] = v;
           SetSquallPageValue(i, v);
