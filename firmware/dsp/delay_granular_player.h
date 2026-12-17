@@ -1,0 +1,176 @@
+// Copyright 2017 Emilie Gillet.
+//
+// Author: Emilie Gillet (emilie.o.gillet@gmail.com)
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+// 
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+// 
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+// 
+// See http://creativecommons.org/licenses/MIT/ for more information.
+//
+// -----------------------------------------------------------------------------
+//
+// Granular player.
+
+#ifndef BEADS_DSP_DELAY_GRANULAR_PLAYER_H_
+#define BEADS_DSP_DELAY_GRANULAR_PLAYER_H_
+
+#include "stmlib/stmlib.h"
+#include "stmlib/dsp/units.h"
+
+#include <algorithm>
+
+#include "squall/dsp/delay_grain.h"
+#include "squall/dsp/granular_player.h"
+
+namespace beads {
+
+class DelayGranularPlayer : public GranularPlayer<DelayGrain, 32> {
+ public:
+  DelayGranularPlayer() { }
+  ~DelayGranularPlayer() { }
+  
+  inline void Init(float sample_rate) {
+    GranularPlayer<DelayGrain, 32>::Init(sample_rate);
+    has_last_grain_ = false;
+    samples_since_last_grain_ = 0;
+  }
+
+  inline void Reset() {
+    GranularPlayer<DelayGrain, 32>::Reset();
+    has_last_grain_ = false;
+    samples_since_last_grain_ = 0;
+  }
+
+  template<typename DelayLineType>
+  inline void Render(
+      const DelayLineType* delay_line,
+      const TriggerGenerator::Output& trigger,
+      const Parameters& p,
+      FloatFrame* out) {
+    if (trigger.trigger) {
+      const GrainMod& mod = trigger.mod;
+      const int safety = DelayGrain::head_crossing_safety_zone + 1;
+      const int max_delay = delay_line->duration() - 2 * safety;
+
+      float amplitude, pan;
+      if (mod.repeat && has_last_grain_) {
+        // Squall Bend on SIZE: replay the previous grain from the same spot
+        // in the recording. The write head has moved on since then, unless
+        // the buffer is frozen.
+        ComputeGrainAmplitudeAndPan(trigger, p, &amplitude, &pan);
+        // grain_interval_ counts the samples since the previous grain.
+        samples_since_last_grain_ += grain_interval_;
+        float delay = last_delay_ + (delay_line->frozen()
+            ? 0.0f
+            : float(samples_since_last_grain_));
+        delay = std::min(delay, float(max_delay + safety));
+        float duration = last_duration_;
+        if (mod.max_duration > 0.0f) {
+          duration = std::min(duration, mod.max_duration);
+        }
+        new_grain()->Start(
+            delay_line,
+            delay,
+            last_speed_,
+            duration,
+            last_shape_,
+            amplitude, last_pan_,
+            trigger.fractional_sample);
+      } else if (!mod.mask && !mod.reverse && mod.max_duration == 0.0f) {
+        // No Squall instruction: the stock code, unchanged, so that the
+        // random sequence and the sound are bit-identical to Beads.
+        const float duration = p.size.value();
+        const bool reverse = duration < 0.3333333f;
+
+        ComputeGrainAmplitudeAndPan(trigger, p, &amplitude, &pan);
+
+        new_grain()->Start(
+            delay_line,
+            p.time.value() * float(max_delay) + float(safety),
+            (reverse ? -1.0f : 1.0f) * p.pitch.pitch_value(),
+            ComputeGrainDuration(duration),
+            p.shape.value(),
+            amplitude, pan,
+            trigger.fractional_sample);
+        has_last_grain_ = false;
+      } else {
+        const float size = mod.has(SQUALL_PARAMETER_SIZE)
+            ? mod.value[SQUALL_PARAMETER_SIZE]
+            : p.size.value();
+        const bool reverse = size < 0.3333333f;
+
+        ComputeGrainAmplitudeAndPan(trigger, p, &amplitude, &pan);
+
+        const float time = mod.has(SQUALL_PARAMETER_TIME)
+            ? mod.value[SQUALL_PARAMETER_TIME]
+            : p.time.value();
+        const float ratio = mod.has(SQUALL_PARAMETER_PITCH)
+            ? stmlib::SemitonesToRatio(mod.value[SQUALL_PARAMETER_PITCH])
+            : p.pitch.pitch_value();
+        const float shape = mod.has(SQUALL_PARAMETER_SHAPE)
+            ? mod.value[SQUALL_PARAMETER_SHAPE]
+            : p.shape.value();
+        float duration = ComputeGrainDuration(size);
+        if (mod.max_duration > 0.0f) {
+          duration = std::min(duration, mod.max_duration);
+        }
+        const float direction = (reverse ? -1.0f : 1.0f) * \
+            (mod.reverse ? -1.0f : 1.0f);
+
+        last_delay_ = time * float(max_delay) + float(safety);
+        last_speed_ = direction * ratio;
+        last_duration_ = duration;
+        last_shape_ = shape;
+        last_pan_ = pan;
+        has_last_grain_ = true;
+        samples_since_last_grain_ = 0;
+
+        new_grain()->Start(
+            delay_line,
+            last_delay_,
+            last_speed_,
+            last_duration_,
+            last_shape_,
+            amplitude, pan,
+            trigger.fractional_sample);
+      }
+      SortGrainList(p.monophonic_mode);
+    }
+
+    for (int i = 0; i < NUM_GRAINS; ++i) {
+      grain_[i].Render<HEAD_CROSSING_POLICY_STOP, true>(delay_line, out);
+    }
+
+    Tick();  // Required to estimate the timing between grains.
+  }
+
+ private:
+  bool has_last_grain_;
+  int samples_since_last_grain_;
+  float last_delay_;
+  float last_speed_;
+  float last_duration_;
+  float last_shape_;
+  float last_pan_;
+
+  DISALLOW_COPY_AND_ASSIGN(DelayGranularPlayer);
+};
+
+}  // namespace beads
+
+#endif  // BEADS_DSP_DELAY_GRANULAR_PLAYER_H_
